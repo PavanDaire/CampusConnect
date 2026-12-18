@@ -1,0 +1,133 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function profile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+    function role() {
+      return signedIn() ? profile().role : null;
+    }
+    function platformAdmin() {
+      return signedIn() && role() == 'platform_admin';
+    }
+    function collegeAdmin() {
+      return signedIn() && role() == 'college_admin';
+    }
+    function teacher() {
+      return signedIn() && role() == 'teacher';
+    }
+    function student() {
+      return signedIn() && role() == 'student';
+    }
+    function sameCollege(data) {
+      return signedIn() && (platformAdmin() || data.collegeId == profile().collegeId);
+    }
+    function staff() {
+      return platformAdmin() || collegeAdmin() || teacher();
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || platformAdmin() ||
+        (resource.data.collegeId == profile().collegeId));
+      allow create: if signedIn() && request.auth.uid == uid &&
+        request.resource.data.role in ['student','teacher','college_admin','platform_admin'] &&
+        (request.resource.data.role != 'platform_admin' ||
+          !exists(/databases/$(database)/documents/system/bootstrap)) &&
+        request.resource.data.status in ['active','pending'];
+      allow update: if platformAdmin() ||
+        (signedIn() && request.auth.uid == uid &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role','status','collegeId','email']));
+      allow delete: if platformAdmin();
+    }
+
+    match /system/{id} {
+      allow read: if signedIn();
+      allow create: if signedIn() && id == 'bootstrap' &&
+        role() == 'platform_admin' &&
+        !exists(/databases/$(database)/documents/system/bootstrap);
+      allow update, delete: if platformAdmin();
+    }
+
+    match /colleges/{id} {
+      allow read: if signedIn();
+      allow create, update, delete: if platformAdmin();
+    }
+
+    match /classes/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && staff() && sameCollege(request.resource.data);
+      allow update, delete: if signedIn() && staff() && sameCollege(resource.data);
+    }
+    match /subjects/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && staff() && sameCollege(request.resource.data);
+      allow update, delete: if signedIn() && staff() && sameCollege(resource.data);
+    }
+    match /departments/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create, update, delete: if signedIn() && (platformAdmin() || collegeAdmin()) &&
+        sameCollege(request.resource.data);
+    }
+    match /notices/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && staff() && sameCollege(request.resource.data);
+      allow update, delete: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.author == request.auth.uid);
+    }
+    match /events/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && staff() && sameCollege(request.resource.data);
+      allow update: if signedIn() && sameCollege(resource.data) &&
+        ((platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid) ||
+         (student() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['rsvps','updatedAt'])));
+      allow delete: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid);
+    }
+    match /complaints/{id} {
+      allow read: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid);
+      allow create: if signedIn() && sameCollege(request.resource.data) &&
+        request.resource.data.by == request.auth.uid;
+      allow update: if signedIn() && sameCollege(resource.data) &&
+        ((collegeAdmin() || platformAdmin()) ||
+         (resource.data.by == request.auth.uid &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title','body','anon','updatedAt'])));
+      allow delete: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid);
+    }
+    match /suggestions/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && sameCollege(request.resource.data) &&
+        request.resource.data.by == request.auth.uid;
+      allow update: if signedIn() && sameCollege(resource.data) &&
+        ((platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid) ||
+         (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['votes','updatedAt'])));
+      allow delete: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid);
+    }
+    match /notes/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && staff() && sameCollege(request.resource.data) &&
+        request.resource.data.by == request.auth.uid;
+      allow update, delete: if signedIn() && sameCollege(resource.data) &&
+        (platformAdmin() || collegeAdmin() || resource.data.by == request.auth.uid);
+    }
+    match /timetable/{id} {
+      allow read: if signedIn() && sameCollege(resource.data);
+      allow create: if signedIn() && (platformAdmin() || collegeAdmin() || teacher()) &&
+        sameCollege(request.resource.data);
+      allow update, delete: if signedIn() && (platformAdmin() || collegeAdmin() || teacher()) &&
+        sameCollege(resource.data);
+    }
+    match /notifs/{id} {
+      allow read: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn();
+      allow update: if signedIn() && resource.data.userId == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read','updatedAt']);
+      allow delete: if signedIn() && resource.data.userId == request.auth.uid;
+    }
+  }
+}
